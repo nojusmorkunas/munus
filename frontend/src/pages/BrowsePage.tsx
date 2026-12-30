@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { Link } from "react-router-dom"
-import { api, type User, type ItemView } from "@/lib/api"
+import { api, type Group, type User, type ItemView } from "@/lib/api"
 import { useAuth } from "@/App"
 import { daysUntilBirthday, formatBirthday } from "@/lib/utils"
 import { Card } from "@/components/ui/card"
@@ -87,39 +87,85 @@ function PersonRow({ entry }: { entry: Entry }) {
 export default function BrowsePage() {
   const { user } = useAuth()
   const [entries, setEntries] = useState<Entry[]>([])
+  const [myGroups, setMyGroups] = useState<Group[]>([])
+  const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    api.users.list().then(async (all) => {
-      const others = all.filter((u) => u.id !== user.id)
-      const results = await Promise.all(
-        others.map((u) =>
-          api.items
-            .forUser(u.id)
-            // Your own pending suggestions come back too, but they are not on the list yet.
-            .then((items) => items.filter((i) => !i.isPending))
-            .catch(() => [] as ItemView[])
-            .then((items) => ({ user: u, items, days: daysUntilBirthday(u.birthday) }))
+    Promise.all([api.users.list(), api.groups.mine().catch(() => ({ groups: [] as Group[] }))])
+      .then(async ([all, { groups }]) => {
+        setMyGroups(groups)
+        const others = all.filter((u) => u.id !== user.id)
+        const results = await Promise.all(
+          others.map((u) =>
+            api.items
+              .forUser(u.id)
+              // Your own pending suggestions come back too, but they are not on the list yet.
+              .then((items) => items.filter((i) => !i.isPending))
+              .catch(() => [] as ItemView[])
+              .then((items) => ({ user: u, items, days: daysUntilBirthday(u.birthday) }))
+          )
         )
-      )
-      setEntries(results.sort(byNextBirthday))
-    }).finally(() => setLoading(false))
+        setEntries(results.sort(byNextBirthday))
+      })
+      .finally(() => setLoading(false))
   }, [user.id])
+
+  const visibleEntries =
+    selectedGroupId === null
+      ? entries
+      : entries.filter((e) => e.user.groupIds?.includes(selectedGroupId))
+
+  const emptyMessage =
+    myGroups.length === 0
+      ? "You aren't in any group yet. Ask an admin to add you."
+      : selectedGroupId !== null
+        ? "No other people in this group yet."
+        : "No other people here yet."
 
   return (
     <div className="max-w-5xl mx-auto px-4 py-6 animate-in fade-in duration-200">
       <h1 className="text-2xl font-bold mb-4">Browse</h1>
+      {!loading && myGroups.length > 1 && (
+        <div className="flex flex-wrap gap-1.5 mb-4" role="group" aria-label="Filter by group">
+          <button
+            type="button"
+            onClick={() => setSelectedGroupId(null)}
+            className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
+              selectedGroupId === null
+                ? "bg-foreground text-background"
+                : "bg-muted text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            All
+          </button>
+          {myGroups.map((g) => (
+            <button
+              key={g.id}
+              type="button"
+              onClick={() => setSelectedGroupId(g.id)}
+              className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
+                selectedGroupId === g.id
+                  ? "bg-foreground text-background"
+                  : "bg-muted text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {g.name}
+            </button>
+          ))}
+        </div>
+      )}
       {loading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-3">
           {[1, 2, 3].map((n) => (
             <div key={n} className="h-[70px] rounded-xl bg-muted animate-pulse" />
           ))}
         </div>
-      ) : entries.length === 0 ? (
-        <p className="text-center text-muted-foreground py-12">No other people here yet.</p>
+      ) : visibleEntries.length === 0 ? (
+        <p className="text-center text-muted-foreground py-12">{emptyMessage}</p>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-3 animate-in fade-in slide-in-from-bottom-2 duration-300">
-          {entries.map((entry) => (
+          {visibleEntries.map((entry) => (
             <PersonRow key={entry.user.id} entry={entry} />
           ))}
         </div>

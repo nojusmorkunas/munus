@@ -15,7 +15,7 @@ import {
   arrayMove,
 } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
-import { api, type ItemInput, type ItemView } from "@/lib/api"
+import { api, type Group, type ItemInput, type ItemView } from "@/lib/api"
 import { useAuth, useSetSuggestionCount } from "@/App"
 import { daysUntilBirthday, turningAge, formatBirthday, formatPrice } from "@/lib/utils"
 import { useSettings } from "@/contexts/SettingsContext"
@@ -33,6 +33,16 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Label } from "@/components/ui/label"
 import ItemFormDialog, { type ItemFormMode } from "@/components/ItemFormDialog"
 import ItemDetailDialog from "@/components/ItemDetailDialog"
 import AvailabilityNotice from "@/components/AvailabilityNotice"
@@ -51,6 +61,8 @@ import {
   Copy,
   Check,
   Lightbulb,
+  Eye,
+  Loader2,
 } from "lucide-react"
 
 // Lets a non-button element open on Enter or Space, ignoring keys pressed on
@@ -199,6 +211,12 @@ export default function MyListPage() {
   const [detailOpen, setDetailOpen] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [myGroups, setMyGroups] = useState<Group[]>([])
+  const [listVisibility, setListVisibility] = useState<"groups" | "selected">("groups")
+  const [visibleGroupIds, setVisibleGroupIds] = useState<number[]>([])
+  const [visibilityOpen, setVisibilityOpen] = useState(false)
+  const [draftGroupIds, setDraftGroupIds] = useState<number[]>([])
+  const [savingVisibility, setSavingVisibility] = useState(false)
 
   const days = daysUntilBirthday(user.birthday)
   const age = turningAge(user.birthday)
@@ -206,7 +224,19 @@ export default function MyListPage() {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))
 
   useEffect(() => {
-    api.items.mine().then(setItems).finally(() => setLoading(false))
+    Promise.all([
+      api.items.mine(),
+      api.groups.mine().catch(() => null),
+    ])
+      .then(([mine, groupState]) => {
+        setItems(mine)
+        if (groupState) {
+          setMyGroups(groupState.groups)
+          setListVisibility(groupState.listVisibility)
+          setVisibleGroupIds(groupState.visibleGroupIds)
+        }
+      })
+      .finally(() => setLoading(false))
   }, [])
 
   // Links shared to the installed app arrive as /my-list?url=... (see share_target
@@ -364,6 +394,42 @@ export default function MyListPage() {
     setTimeout(() => setCopied(false), 2000)
   }
 
+  function openVisibility() {
+    setDraftGroupIds(listVisibility === "groups" ? myGroups.map((g) => g.id) : visibleGroupIds)
+    setVisibilityOpen(true)
+  }
+
+  function toggleDraftGroup(id: number) {
+    setDraftGroupIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+
+  async function saveVisibility() {
+    setSavingVisibility(true)
+    try {
+      const allSelected = myGroups.length > 0 && draftGroupIds.length === myGroups.length
+      const next = await api.groups.updateVisibility({
+        listVisibility: allSelected ? "groups" : "selected",
+        visibleGroupIds: allSelected ? [] : draftGroupIds,
+      })
+      setMyGroups(next.groups)
+      setListVisibility(next.listVisibility)
+      setVisibleGroupIds(next.visibleGroupIds)
+      setVisibilityOpen(false)
+      toast({ message: "List visibility saved" })
+    } catch {
+      failed("Couldn't save list visibility. Try again.")
+    } finally {
+      setSavingVisibility(false)
+    }
+  }
+
+  const visibilityLabel =
+    listVisibility === "selected"
+      ? visibleGroupIds.length === 0
+        ? "Hidden"
+        : `${visibleGroupIds.length}/${myGroups.length} groups`
+      : "Visibility"
+
   return (
     <div className="max-w-2xl mx-auto px-4 py-6 animate-in fade-in duration-200">
       <div className="mb-4 flex items-start justify-between gap-3">
@@ -377,16 +443,24 @@ export default function MyListPage() {
             </p>
           )}
         </div>
-        <Button variant="outline" size="sm" onClick={copyLink} className="shrink-0 relative overflow-hidden">
-          <span className={`flex items-center gap-1.5 transition-all duration-200 ${copied ? "opacity-0 -translate-y-2" : "opacity-100 translate-y-0"}`}>
-            <Copy size={14} />
-            Share list
-          </span>
-          <span className={`absolute inset-0 flex items-center justify-center gap-1.5 transition-all duration-200 ${copied ? "opacity-100 translate-y-0" : "opacity-0 translate-y-2"}`}>
-            <Check size={14} className="text-green-600" />
-            Copied!
-          </span>
-        </Button>
+        <div className="flex items-center gap-2 shrink-0">
+          {(myGroups.length > 1 || listVisibility === "selected") && (
+            <Button variant="outline" size="sm" onClick={openVisibility} className="gap-1.5">
+              <Eye size={14} />
+              {visibilityLabel}
+            </Button>
+          )}
+          <Button variant="outline" size="sm" onClick={copyLink} className="relative overflow-hidden">
+            <span className={`flex items-center gap-1.5 transition-all duration-200 ${copied ? "opacity-0 -translate-y-2" : "opacity-100 translate-y-0"}`}>
+              <Copy size={14} />
+              Share list
+            </span>
+            <span className={`absolute inset-0 flex items-center justify-center gap-1.5 transition-all duration-200 ${copied ? "opacity-100 translate-y-0" : "opacity-0 translate-y-2"}`}>
+              <Check size={14} className="text-green-600" />
+              Copied!
+            </span>
+          </Button>
+        </div>
       </div>
 
       {suggestions.length > 0 && (
@@ -511,6 +585,45 @@ export default function MyListPage() {
         onArchive={() => detailItem && handleArchive(detailItem, true)}
         onUnarchive={() => detailItem && handleArchive(detailItem, false)}
       />
+
+      <Dialog open={visibilityOpen} onOpenChange={setVisibilityOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Who can see your list</DialogTitle>
+            <DialogDescription>
+              Pick which of your groups can view your list and claim gifts. Public share links still work separately.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            {myGroups.map((g) => (
+              <label
+                key={g.id}
+                className="flex items-center gap-3 rounded-md border px-3 py-2.5 cursor-pointer hover:bg-accent/50"
+              >
+                <Checkbox
+                  checked={draftGroupIds.includes(g.id)}
+                  onCheckedChange={() => toggleDraftGroup(g.id)}
+                />
+                <Label className="cursor-pointer font-normal flex-1">{g.name}</Label>
+              </label>
+            ))}
+            {draftGroupIds.length === 0 && (
+              <p className="text-xs text-muted-foreground pt-1">
+                Nobody on this site will be able to see your list.
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setVisibilityOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="button" onClick={saveVisibility} disabled={savingVisibility}>
+              {savingVisibility && <Loader2 className="animate-spin" />}
+              Save
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

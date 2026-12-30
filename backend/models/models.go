@@ -2,16 +2,23 @@ package models
 
 import "time"
 
-type User struct {
+type Group struct {
 	ID          int64  `json:"id"`
-	Username    string `json:"username"`
-	DisplayName string `json:"displayName"`
-	Birthday    string `json:"birthday"`
-	IsAdmin     bool   `json:"isAdmin"`
-	Currency    string `json:"currency"`
-	Locale      string `json:"locale"`
-	AvatarURL   string `json:"avatarUrl"`
-	PublicToken string `json:"publicToken,omitempty"`
+	Name        string `json:"name"`
+	MemberCount int    `json:"memberCount,omitempty"`
+}
+
+type User struct {
+	ID          int64   `json:"id"`
+	Username    string  `json:"username"`
+	DisplayName string  `json:"displayName"`
+	Birthday    string  `json:"birthday"`
+	IsAdmin     bool    `json:"isAdmin"`
+	Currency    string  `json:"currency"`
+	Locale      string  `json:"locale"`
+	AvatarURL   string  `json:"avatarUrl"`
+	PublicToken string  `json:"publicToken,omitempty"`
+	GroupIDs    []int64 `json:"groupIds,omitempty"`
 }
 
 type Session struct {

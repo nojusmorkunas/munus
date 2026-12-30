@@ -119,6 +119,15 @@ func GetUserItems(db *sql.DB) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "use /api/items/mine for your own items"})
 			return
 		}
+		allowed, err := appdb.CanViewUser(db, sessionUser.ID, userID)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+			return
+		}
+		if !allowed {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+			return
+		}
 		items, err := appdb.GetItemsByUserID(db, userID, false)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
@@ -131,9 +140,19 @@ func GetUserItems(db *sql.DB) http.HandlerFunc {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 			return
 		}
+		sharedUsers, err := appdb.GetSharedGroupUserIDs(db, sessionUser.ID)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+			return
+		}
 		views := make([]models.ItemView, 0, len(items)+len(mine))
 		for _, item := range append(items, mine...) {
-			views = append(views, itemToView(item, sessionUser.ID))
+			view := itemToView(item, sessionUser.ID)
+			// Hide claimer names across unrelated circles while keeping claimed status.
+			if item.ClaimedBy != nil && *item.ClaimedBy != sessionUser.ID && !sharedUsers[*item.ClaimedBy] {
+				view.ClaimedByName = ""
+			}
+			views = append(views, view)
 		}
 		writeJSON(w, http.StatusOK, views)
 	}
@@ -171,6 +190,15 @@ func UpdateItem(db *sql.DB) http.HandlerFunc {
 		}
 		if meta.userID != user.ID {
 			if meta.suggestedBy != nil && *meta.suggestedBy == user.ID {
+				allowed, err := appdb.CanViewUser(db, user.ID, meta.userID)
+				if err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+					return
+				}
+				if !allowed {
+					writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+					return
+				}
 				updateSuggestion(db, w, r, id, user.ID)
 				return
 			}
@@ -240,6 +268,15 @@ func ClaimItem(db *sql.DB) http.HandlerFunc {
 		if meta.userID == user.ID {
 			// Claiming your own gift would make the surprise rules confusing.
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "cannot claim own item"})
+			return
+		}
+		allowed, err := appdb.CanViewUser(db, user.ID, meta.userID)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+			return
+		}
+		if !allowed {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 			return
 		}
 		if meta.isPending {
@@ -627,7 +664,12 @@ func CreateSuggestion(db *sql.DB) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "add items to your own list directly"})
 			return
 		}
-		if _, err := appdb.GetUserByID(db, ownerID); err != nil {
+		allowed, err := appdb.CanViewUser(db, user.ID, ownerID)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+			return
+		}
+		if !allowed {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 			return
 		}

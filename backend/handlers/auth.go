@@ -170,7 +170,12 @@ func Signup(db *sql.DB) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "username, displayName and password are required"})
 			return
 		}
-		user, err := appdb.CreateUser(db, body.Username, body.Password, body.DisplayName, "", false)
+		groupIDs, err := appdb.GetSignupTokenGroupIDs(db, token.ID)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+			return
+		}
+		user, err := appdb.CreateUserWithGroups(db, body.Username, body.Password, body.DisplayName, "", false, groupIDs)
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				writeJSON(w, http.StatusConflict, map[string]string{"error": "username already taken"})

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react"
-import { api, type User } from "@/lib/api"
+import { api, type Group, type User } from "@/lib/api"
 import { useAuth } from "@/App"
 import { useSettings } from "@/contexts/SettingsContext"
 import { CURRENCIES } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { PasswordInput } from "@/components/ui/password-input"
 import { Label } from "@/components/ui/label"
@@ -38,7 +39,19 @@ import {
 import UserAvatar from "@/components/UserAvatar"
 import { HintIcon } from "@/components/HintIcon"
 import { useToast } from "@/components/Toaster"
-import { Loader2, Plus, Trash2, KeyRound, Link2, Copy, Check, MoreHorizontal, Share } from "lucide-react"
+import {
+  Loader2,
+  Plus,
+  Trash2,
+  KeyRound,
+  Link2,
+  Copy,
+  Check,
+  MoreHorizontal,
+  Share,
+  Users,
+  Pencil,
+} from "lucide-react"
 
 const selectClass =
   "flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
@@ -63,6 +76,34 @@ function samplePrice(locale: string, currency: string) {
 
 function errorMessage(err: unknown, fallback: string) {
   return err instanceof Error && err.message ? err.message : fallback
+}
+
+function toggleId(ids: number[], id: number) {
+  return ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]
+}
+
+function GroupChecklist({
+  groups,
+  selected,
+  onToggle,
+}: {
+  groups: Group[]
+  selected: number[]
+  onToggle: (id: number) => void
+}) {
+  return (
+    <div className="space-y-1.5 max-h-48 overflow-y-auto">
+      {groups.map((g) => (
+        <label
+          key={g.id}
+          className="flex items-center gap-3 rounded-md border px-3 py-2 cursor-pointer hover:bg-accent/50"
+        >
+          <Checkbox checked={selected.includes(g.id)} onCheckedChange={() => onToggle(g.id)} />
+          <span className="text-sm">{g.name}</span>
+        </label>
+      ))}
+    </div>
+  )
 }
 
 function DefaultsSection() {
@@ -139,10 +180,12 @@ function DefaultsSection() {
 
 function CreateUserDialog({
   open,
+  groups,
   onOpenChange,
   onCreated,
 }: {
   open: boolean
+  groups: Group[]
   onOpenChange: (v: boolean) => void
   onCreated: (u: User) => void
 }) {
@@ -151,6 +194,7 @@ function CreateUserDialog({
   const [displayName, setDisplayName] = useState("")
   const [birthday, setBirthday] = useState("")
   const [isAdmin, setIsAdmin] = useState(false)
+  const [groupIds, setGroupIds] = useState<number[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
 
@@ -160,6 +204,7 @@ function CreateUserDialog({
     setDisplayName("")
     setBirthday("")
     setIsAdmin(false)
+    setGroupIds([])
     setError("")
   }
 
@@ -168,7 +213,14 @@ function CreateUserDialog({
     setError("")
     setLoading(true)
     try {
-      const user = await api.admin.createUser({ username, password, displayName, birthday, isAdmin })
+      const user = await api.admin.createUser({
+        username,
+        password,
+        displayName,
+        birthday,
+        isAdmin,
+        ...(groups.length > 1 ? { groupIds } : {}),
+      })
       onCreated(user)
       onOpenChange(false)
       reset()
@@ -207,10 +259,20 @@ function CreateUserDialog({
             <Label htmlFor="cu-birthday">Birthday (optional)</Label>
             <Input id="cu-birthday" type="date" value={birthday} onChange={(e) => setBirthday(e.target.value)} />
           </div>
+          {groups.length > 1 && (
+            <div className="space-y-1.5">
+              <Label>Groups</Label>
+              <GroupChecklist
+                groups={groups}
+                selected={groupIds}
+                onToggle={(id) => setGroupIds((prev) => toggleId(prev, id))}
+              />
+            </div>
+          )}
           <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2.5">
             <Label htmlFor="cu-admin" className="flex items-center gap-1.5">
               Admin
-              <HintIcon label="About admins">Admins can add and remove people, reset passwords and change the defaults.</HintIcon>
+              <HintIcon label="About admins">Admins can add and remove people, manage groups, reset passwords and change the defaults.</HintIcon>
             </Label>
             <Switch id="cu-admin" checked={isAdmin} onCheckedChange={setIsAdmin} />
           </div>
@@ -220,6 +282,234 @@ function CreateUserDialog({
             <Button type="submit" disabled={loading}>
               {loading && <Loader2 className="animate-spin" />}
               Add
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function EditUserGroupsDialog({
+  user,
+  groups,
+  onOpenChange,
+  onSaved,
+}: {
+  user: User | null
+  groups: Group[]
+  onOpenChange: (v: boolean) => void
+  onSaved: (userId: number, groupIds: number[]) => void
+}) {
+  const [selected, setSelected] = useState<number[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState("")
+
+  useEffect(() => {
+    if (user) {
+      setSelected(user.groupIds ?? [])
+      setError("")
+    }
+  }, [user])
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!user) return
+    setError("")
+    setLoading(true)
+    try {
+      await api.admin.setUserGroups(user.id, selected)
+      onSaved(user.id, selected)
+      onOpenChange(false)
+    } catch (err) {
+      setError(errorMessage(err, "Something went wrong."))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <Dialog open={!!user} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>{user?.displayName}'s groups</DialogTitle>
+          <DialogDescription>
+            They can see lists from people who share a group with them.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <GroupChecklist
+            groups={groups}
+            selected={selected}
+            onToggle={(id) => setSelected((prev) => toggleId(prev, id))}
+          />
+          {error && <p className="text-sm text-destructive">{error}</p>}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+            <Button type="submit" disabled={loading}>
+              {loading && <Loader2 className="animate-spin" />}
+              Save
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function CreateGroupDialog({
+  open,
+  users,
+  onOpenChange,
+  onCreated,
+}: {
+  open: boolean
+  users: User[]
+  onOpenChange: (v: boolean) => void
+  onCreated: (g: Group, memberIds: number[]) => void
+}) {
+  const [name, setName] = useState("")
+  const [memberIds, setMemberIds] = useState<number[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState("")
+
+  function reset() {
+    setName("")
+    setMemberIds([])
+    setError("")
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!name.trim()) return
+    setError("")
+    setLoading(true)
+    try {
+      const group = await api.admin.createGroup(name.trim(), memberIds)
+      onCreated(group, memberIds)
+      onOpenChange(false)
+      reset()
+    } catch (err) {
+      setError(errorMessage(err, "Something went wrong."))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => { onOpenChange(v); if (!v) reset() }}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>New group</DialogTitle>
+          <DialogDescription>
+            People in this group can see each other's lists. You can change who's in it any time.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="cg-name">Name</Label>
+            <Input
+              id="cg-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Friends, Coworkers"
+              maxLength={50}
+              required
+            />
+          </div>
+          {users.length > 0 && (
+            <div className="space-y-1.5">
+              <Label>Members (optional)</Label>
+              <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                {users.map((u) => (
+                  <label
+                    key={u.id}
+                    className="flex items-center gap-3 rounded-md border px-3 py-2 cursor-pointer hover:bg-accent/50"
+                  >
+                    <Checkbox
+                      checked={memberIds.includes(u.id)}
+                      onCheckedChange={() => setMemberIds((prev) => toggleId(prev, u.id))}
+                    />
+                    <UserAvatar user={u} className="w-6 h-6 shrink-0" />
+                    <span className="text-sm truncate">{u.displayName}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+          {error && <p className="text-sm text-destructive">{error}</p>}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+            <Button type="submit" disabled={loading || !name.trim()}>
+              {loading && <Loader2 className="animate-spin" />}
+              Create
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function RenameGroupDialog({
+  group,
+  onOpenChange,
+  onRenamed,
+}: {
+  group: Group | null
+  onOpenChange: (v: boolean) => void
+  onRenamed: (g: Group) => void
+}) {
+  const [name, setName] = useState("")
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState("")
+
+  useEffect(() => {
+    if (group) {
+      setName(group.name)
+      setError("")
+    }
+  }, [group])
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!group || !name.trim()) return
+    setError("")
+    setLoading(true)
+    try {
+      const updated = await api.admin.renameGroup(group.id, name.trim())
+      onRenamed(updated)
+      onOpenChange(false)
+    } catch (err) {
+      setError(errorMessage(err, "Something went wrong."))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <Dialog open={!!group} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Rename group</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="rg-name">Name</Label>
+            <Input
+              id="rg-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              maxLength={50}
+              required
+            />
+          </div>
+          {error && <p className="text-sm text-destructive">{error}</p>}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+            <Button type="submit" disabled={loading || !name.trim()}>
+              {loading && <Loader2 className="animate-spin" />}
+              Save
             </Button>
           </DialogFooter>
         </form>
@@ -287,7 +577,17 @@ function ResetPasswordDialog({
   )
 }
 
-function InviteLinkDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
+function InviteLinkDialog({
+  open,
+  groups,
+  onOpenChange,
+}: {
+  open: boolean
+  groups: Group[]
+  onOpenChange: (v: boolean) => void
+}) {
+  const multiGroup = groups.length > 1
+  const [selectedGroups, setSelectedGroups] = useState<number[]>([])
   const [link, setLink] = useState("")
   const [loading, setLoading] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -295,11 +595,11 @@ function InviteLinkDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
   const requested = useRef(false)
   const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function"
 
-  async function generate() {
+  async function generate(groupIds?: number[]) {
     setLoading(true)
     setError("")
     try {
-      const { token } = await api.admin.createSignupLink()
+      const { token } = await api.admin.createSignupLink(groupIds)
       setLink(`${window.location.origin}/signup/${token}`)
     } catch {
       setError("Couldn't make a link. Try again.")
@@ -309,19 +609,20 @@ function InviteLinkDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
   }
 
   useEffect(() => {
-    // Opening the dialog is the request, so make the link right away. The ref
-    // stops a second link being made if the effect runs twice.
-    if (open && !requested.current) {
+    // With one group, opening the dialog makes the link right away. With multiple
+    // groups, let the admin pick which groups the invitee will join first.
+    if (open && !multiGroup && !requested.current) {
       requested.current = true
       generate()
     }
     if (!open) {
       requested.current = false
+      setSelectedGroups([])
       setLink("")
       setCopied(false)
       setError("")
     }
-  }, [open])
+  }, [open, multiGroup])
 
   async function copy() {
     await navigator.clipboard.writeText(link)
@@ -346,10 +647,26 @@ function InviteLinkDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
             Send this link to one person. They pick their own name and password. It works once and expires in 7 days.
           </DialogDescription>
         </DialogHeader>
-        {error ? (
+        {multiGroup && !link ? (
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <Label>Groups</Label>
+              <GroupChecklist
+                groups={groups}
+                selected={selectedGroups}
+                onToggle={(id) => setSelectedGroups((prev) => toggleId(prev, id))}
+              />
+            </div>
+            {error && <p className="text-sm text-destructive">{error}</p>}
+            <Button onClick={() => generate(selectedGroups)} disabled={loading} className="w-full">
+              {loading && <Loader2 className="animate-spin" />}
+              Create invite link
+            </Button>
+          </div>
+        ) : error ? (
           <div className="space-y-3">
             <p className="text-sm text-destructive">{error}</p>
-            <Button onClick={generate} disabled={loading} className="w-full">
+            <Button onClick={() => generate(multiGroup ? selectedGroups : undefined)} disabled={loading} className="w-full">
               {loading && <Loader2 className="animate-spin" />}
               Try again
             </Button>
@@ -379,14 +696,24 @@ function InviteLinkDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
 function PersonRow({
   user: u,
   isSelf,
+  groupsById,
+  showGroups,
+  onEditGroups,
   onReset,
   onDelete,
 }: {
   user: User
   isSelf: boolean
+  groupsById: Map<number, Group>
+  showGroups: boolean
+  onEditGroups: () => void
   onReset: () => void
   onDelete: () => void
 }) {
+  const userGroups = (u.groupIds ?? [])
+    .map((id) => groupsById.get(id))
+    .filter((g): g is Group => !!g)
+
   return (
     <div className="flex items-center gap-3 px-3 py-2.5">
       <UserAvatar user={u} className="w-9 h-9 shrink-0" />
@@ -395,7 +722,20 @@ function PersonRow({
           <p className="font-medium leading-tight truncate">{u.displayName}</p>
           {u.isAdmin && <Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[11px]">Admin</Badge>}
         </div>
-        <p className="text-xs text-muted-foreground mt-0.5 truncate">@{u.username}</p>
+        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+          <p className="text-xs text-muted-foreground truncate">@{u.username}</p>
+          {showGroups && (
+            userGroups.length > 0 ? (
+              userGroups.map((g) => (
+                <Badge key={g.id} variant="outline" className="px-1.5 py-0 text-[11px] font-normal">
+                  {g.name}
+                </Badge>
+              ))
+            ) : (
+              <span className="text-[11px] text-muted-foreground">· No groups</span>
+            )
+          )}
+        </div>
       </div>
       {/* modal={false} so a dialog opened from the menu doesn't leave the page unclickable. */}
       <DropdownMenu modal={false}>
@@ -406,6 +746,12 @@ function PersonRow({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          {showGroups && (
+            <DropdownMenuItem onSelect={onEditGroups}>
+              <Users size={15} />
+              Groups
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onSelect={onReset}>
             <KeyRound size={15} />
             Reset password
@@ -429,19 +775,32 @@ export default function AdminPage() {
   const { user: currentUser } = useAuth()
   const toast = useToast()
   const [users, setUsers] = useState<User[]>([])
+  const [groups, setGroups] = useState<Group[]>([])
   const [loading, setLoading] = useState(true)
   const [createOpen, setCreateOpen] = useState(false)
   const [inviteOpen, setInviteOpen] = useState(false)
+  const [groupCreateOpen, setGroupCreateOpen] = useState(false)
+  const [editGroupsTarget, setEditGroupsTarget] = useState<User | null>(null)
+  const [renameGroupTarget, setRenameGroupTarget] = useState<Group | null>(null)
+  const [deleteGroupTarget, setDeleteGroupTarget] = useState<Group | null>(null)
   const [resetTarget, setResetTarget] = useState<User | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null)
 
   useEffect(() => {
-    api.users.list().then(setUsers).finally(() => setLoading(false))
+    Promise.all([api.admin.listUsers(), api.admin.listGroups()])
+      .then(([u, g]) => {
+        setUsers(u)
+        setGroups(g)
+      })
+      .finally(() => setLoading(false))
   }, [])
 
   function sorted(list: User[]) {
     return [...list].sort((a, b) => a.displayName.localeCompare(b.displayName))
   }
+
+  const groupsById = new Map(groups.map((g) => [g.id, g]))
+  const showGroups = groups.length > 1 || users.some((u) => (u.groupIds?.length ?? 0) !== 1)
 
   async function handleDelete(target: User) {
     const before = users
@@ -452,6 +811,23 @@ export default function AdminPage() {
     } catch (err) {
       setUsers(before)
       toast({ variant: "error", message: errorMessage(err, `Couldn't delete ${target.displayName}. Try again.`) })
+    }
+  }
+
+  async function handleDeleteGroup(target: Group) {
+    const beforeGroups = groups
+    const beforeUsers = users
+    setGroups((prev) => prev.filter((g) => g.id !== target.id))
+    setUsers((prev) =>
+      prev.map((u) => ({ ...u, groupIds: (u.groupIds ?? []).filter((id) => id !== target.id) }))
+    )
+    try {
+      await api.admin.deleteGroup(target.id)
+      toast({ message: `Deleted ${target.name}` })
+    } catch (err) {
+      setGroups(beforeGroups)
+      setUsers(beforeUsers)
+      toast({ variant: "error", message: errorMessage(err, `Couldn't delete ${target.name}. Try again.`) })
     }
   }
 
@@ -485,6 +861,9 @@ export default function AdminPage() {
                 key={u.id}
                 user={u}
                 isSelf={u.id === currentUser.id}
+                groupsById={groupsById}
+                showGroups={showGroups}
+                onEditGroups={() => setEditGroupsTarget(u)}
                 onReset={() => setResetTarget(u)}
                 onDelete={() => setDeleteTarget(u)}
               />
@@ -493,10 +872,70 @@ export default function AdminPage() {
         )}
       </section>
 
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="flex items-center gap-1.5 text-lg font-semibold">
+            Groups{!loading && <span className="text-muted-foreground font-normal"> ({groups.length})</span>}
+            <HintIcon label="About groups">
+              People only see lists from others who share a group. With one group, everyone sees everyone.
+            </HintIcon>
+          </h2>
+          <Button size="sm" variant="outline" onClick={() => setGroupCreateOpen(true)}>
+            <Plus />
+            New group
+          </Button>
+        </div>
+
+        {loading ? (
+          <div className="h-20 rounded-xl bg-muted animate-pulse" />
+        ) : (
+          <Card className="divide-y overflow-hidden">
+            {groups.map((g) => {
+              const memberCount = users.filter((u) => u.groupIds?.includes(g.id)).length
+              const isOnly = groups.length <= 1
+              return (
+                <div key={g.id} className="flex items-center gap-3 px-3 py-2.5">
+                  <div className="flex-1 min-w-0">
+                    <p className="font-medium leading-tight truncate">{g.name}</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      {memberCount} {memberCount === 1 ? "person" : "people"}
+                    </p>
+                  </div>
+                  <DropdownMenu modal={false}>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="ghost" size="icon" className="shrink-0 text-muted-foreground">
+                        <MoreHorizontal />
+                        <span className="sr-only">Options for {g.name}</span>
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem onSelect={() => setRenameGroupTarget(g)}>
+                        <Pencil size={15} />
+                        Rename
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        onSelect={() => setDeleteGroupTarget(g)}
+                        disabled={isOnly}
+                        className="text-destructive focus:text-destructive"
+                      >
+                        <Trash2 size={15} />
+                        {isOnly ? "Can't delete the only group" : "Delete"}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              )
+            })}
+          </Card>
+        )}
+      </section>
+
       <DefaultsSection />
 
       <CreateUserDialog
         open={createOpen}
+        groups={groups}
         onOpenChange={setCreateOpen}
         onCreated={(u) => {
           setUsers((prev) => sorted([...prev, u]))
@@ -504,7 +943,45 @@ export default function AdminPage() {
         }}
       />
 
-      <InviteLinkDialog open={inviteOpen} onOpenChange={setInviteOpen} />
+      <InviteLinkDialog open={inviteOpen} groups={groups} onOpenChange={setInviteOpen} />
+
+      <EditUserGroupsDialog
+        user={editGroupsTarget}
+        groups={groups}
+        onOpenChange={(v) => { if (!v) setEditGroupsTarget(null) }}
+        onSaved={(userId, groupIds) => {
+          setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, groupIds } : u)))
+          toast({ message: "Groups updated" })
+        }}
+      />
+
+      <CreateGroupDialog
+        open={groupCreateOpen}
+        users={users}
+        onOpenChange={setGroupCreateOpen}
+        onCreated={(g, memberIds) => {
+          setGroups((prev) => [...prev, g])
+          if (memberIds.length > 0) {
+            setUsers((prev) =>
+              prev.map((u) =>
+                memberIds.includes(u.id)
+                  ? { ...u, groupIds: [...(u.groupIds ?? []), g.id] }
+                  : u
+              )
+            )
+          }
+          toast({ message: `Created ${g.name}` })
+        }}
+      />
+
+      <RenameGroupDialog
+        group={renameGroupTarget}
+        onOpenChange={(v) => { if (!v) setRenameGroupTarget(null) }}
+        onRenamed={(updated) => {
+          setGroups((prev) => prev.map((g) => (g.id === updated.id ? updated : g)))
+          toast({ message: `Renamed to ${updated.name}` })
+        }}
+      />
 
       <ResetPasswordDialog
         user={resetTarget}
@@ -524,6 +1001,26 @@ export default function AdminPage() {
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => deleteTarget && handleDelete(deleteTarget)}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={!!deleteGroupTarget} onOpenChange={(v) => { if (!v) setDeleteGroupTarget(null) }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {deleteGroupTarget?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              People in this group won't be deleted, just removed from the group.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => deleteGroupTarget && handleDeleteGroup(deleteGroupTarget)}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               Delete

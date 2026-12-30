@@ -67,6 +67,7 @@ func main() {
 			// Everything in here is for logged-in users.
 			r.Use(handlers.RequireAuth(db))
 			r.Get("/settings", handlers.GetSettings(db))
+			r.Get("/groups", handlers.GetMyGroups(db))
 			r.Get("/users", handlers.GetUsers(db))
 			r.Get("/users/{id}", handlers.GetUser(db))
 			r.Get("/items/mine", handlers.GetMyItems(db))
@@ -90,16 +91,23 @@ func main() {
 			r.Delete("/items/{id}/archive", handlers.UnarchiveItem(db))
 			r.Put("/profile", handlers.UpdateProfile(db))
 			r.Put("/profile/password", handlers.UpdateProfilePassword(db))
+			r.Put("/profile/visibility", handlers.UpdateMyVisibility(db))
 			r.Get("/scrape", handlers.ScrapeURL())
 			r.Post("/upload", handlers.UploadImage())
 		})
 
 		r.Group(func(r chi.Router) {
-			// Admin-only actions: user management and global settings.
+			// Admin-only actions: user management, groups and global settings.
 			r.Use(handlers.RequireAdmin(db))
+			r.Get("/admin/users", handlers.AdminListUsers(db))
 			r.Post("/admin/users", handlers.AdminCreateUser(db))
 			r.Delete("/admin/users/{id}", handlers.AdminDeleteUser(db))
 			r.Put("/admin/users/{id}/password", handlers.AdminUpdatePassword(db))
+			r.Put("/admin/users/{id}/groups", handlers.AdminSetUserGroups(db))
+			r.Get("/admin/groups", handlers.AdminListGroups(db))
+			r.Post("/admin/groups", handlers.AdminCreateGroup(db))
+			r.Put("/admin/groups/{id}", handlers.AdminRenameGroup(db))
+			r.Delete("/admin/groups/{id}", handlers.AdminDeleteGroup(db))
 			r.Post("/admin/signup-links", handlers.AdminCreateSignupLink(db))
 			r.Put("/admin/settings", handlers.UpdateSettings(db))
 		})

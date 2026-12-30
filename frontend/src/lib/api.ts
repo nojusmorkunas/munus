@@ -1,3 +1,15 @@
+export interface Group {
+  id: number
+  name: string
+  memberCount?: number
+}
+
+export interface MyGroupsResponse {
+  groups: Group[]
+  listVisibility: "groups" | "selected"
+  visibleGroupIds: number[]
+}
+
 export interface User {
   id: number
   username: string
@@ -8,6 +20,7 @@ export interface User {
   locale: string
   avatarUrl: string
   publicToken: string
+  groupIds?: number[]
 }
 
 export interface PublicUser {
@@ -79,6 +92,7 @@ export interface CreateUserInput {
   displayName: string
   birthday: string
   isAdmin: boolean
+  groupIds?: number[]
 }
 
 export interface AppSettings {
@@ -134,6 +148,11 @@ export const api = {
     get: () => GET<AppSettings>("/api/settings"),
     update: (data: AppSettings) => PUT<void>("/api/admin/settings", data),
   },
+  groups: {
+    mine: () => GET<MyGroupsResponse>("/api/groups"),
+    updateVisibility: (data: { listVisibility: "groups" | "selected"; visibleGroupIds: number[] }) =>
+      PUT<MyGroupsResponse>("/api/profile/visibility", data),
+  },
   users: {
     list: () => GET<User[]>("/api/users"),
     get: (id: number) => GET<User>(`/api/users/${id}`),
@@ -182,10 +201,20 @@ export const api = {
     return data.url as string
   },
   admin: {
+    listUsers: () => GET<User[]>("/api/admin/users"),
     createUser: (data: CreateUserInput) => POST<User>("/api/admin/users", data),
     deleteUser: (id: number) => DELETE_<void>(`/api/admin/users/${id}`),
     updatePassword: (id: number, password: string) =>
       PUT<void>(`/api/admin/users/${id}/password`, { password }),
-    createSignupLink: () => POST<{ token: string }>("/api/admin/signup-links", {}),
+    setUserGroups: (id: number, groupIds: number[]) =>
+      PUT<void>(`/api/admin/users/${id}/groups`, { groupIds }),
+    listGroups: () => GET<Group[]>("/api/admin/groups"),
+    createGroup: (name: string, memberIds: number[] = []) =>
+      POST<Group>("/api/admin/groups", { name, memberIds }),
+    renameGroup: (id: number, name: string) =>
+      PUT<Group>(`/api/admin/groups/${id}`, { name }),
+    deleteGroup: (id: number) => DELETE_<void>(`/api/admin/groups/${id}`),
+    createSignupLink: (groupIds?: number[]) =>
+      POST<{ token: string }>("/api/admin/signup-links", groupIds ? { groupIds } : {}),
   },
 }

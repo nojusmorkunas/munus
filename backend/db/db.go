@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -9,6 +10,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite"
 )
+
+var ErrLastGroup = errors.New("cannot delete the only group")
 
 // The base schema is intentionally small. Older installs get extra columns from
 // the simple migration list below.
@@ -53,6 +56,36 @@ CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS groups (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS group_members (
+    group_id INTEGER NOT NULL,
+    user_id  INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id),
+    FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS list_visible_groups (
+    user_id  INTEGER NOT NULL,
+    group_id INTEGER NOT NULL,
+    PRIMARY KEY (user_id, group_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS signup_token_groups (
+    token_id TEXT NOT NULL,
+    group_id INTEGER NOT NULL,
+    PRIMARY KEY (token_id, group_id),
+    FOREIGN KEY (token_id) REFERENCES signup_tokens(id) ON DELETE CASCADE,
+    FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE
+);
 `
 
 var migrations = []string{
@@ -74,6 +107,7 @@ var migrations = []string{
 	"ALTER TABLE items ADD COLUMN suggested_by INTEGER",
 	"ALTER TABLE items ADD COLUMN is_pending INTEGER NOT NULL DEFAULT 0",
 	"ALTER TABLE items ADD COLUMN suggestion_note TEXT",
+	"ALTER TABLE users ADD COLUMN list_visibility TEXT NOT NULL DEFAULT 'groups'",
 }
 
 func Init(path string) (*sql.DB, error) {
@@ -89,7 +123,56 @@ func Init(path string) (*sql.DB, error) {
 	for _, m := range migrations {
 		db.Exec(m)
 	}
+	if err := ensureDefaultGroup(db); err != nil {
+		return nil, err
+	}
 	return db, nil
+}
+
+// Every instance starts with one default group containing all existing users
+// so single-circle installs behave unchanged until an admin adds a second group.
+func ensureDefaultGroup(db *sql.DB) error {
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM groups").Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+	res, err := db.Exec("INSERT INTO groups (name) VALUES (?)", "Everyone")
+	if err != nil {
+		return err
+	}
+	groupID, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec("INSERT OR IGNORE INTO group_members (group_id, user_id) SELECT ?, id FROM users", groupID)
+	return err
+}
+
+// soleGroupID returns the only group's ID when an instance has exactly one group.
+func soleGroupID(db *sql.DB) (int64, bool, error) {
+	rows, err := db.Query("SELECT id FROM groups LIMIT 2")
+	if err != nil {
+		return 0, false, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return 0, false, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, false, err
+	}
+	if len(ids) == 1 {
+		return ids[0], true, nil
+	}
+	return 0, false, nil
 }
 
 func SeedAdmin(db *sql.DB, username, password, displayName string) error {
@@ -105,11 +188,19 @@ func SeedAdmin(db *sql.DB, username, password, displayName string) error {
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(
+	res, err := db.Exec(
 		"INSERT INTO users (username, password_hash, display_name, is_admin) VALUES (?, ?, ?, 1)",
 		username, string(hash), displayName,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if id, err := res.LastInsertId(); err == nil {
+		if gid, ok, err := soleGroupID(db); err == nil && ok {
+			db.Exec("INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)", gid, id)
+		}
+	}
+	return nil
 }
 
 func SeedSettings(db *sql.DB) error {
@@ -228,6 +319,10 @@ func GetAllUsers(db *sql.DB) ([]models.User, error) {
 }
 
 func CreateUser(db *sql.DB, username, password, displayName, birthday string, isAdmin bool) (*models.User, error) {
+	return CreateUserWithGroups(db, username, password, displayName, birthday, isAdmin, nil)
+}
+
+func CreateUserWithGroups(db *sql.DB, username, password, displayName, birthday string, isAdmin bool, groupIDs []int64) (*models.User, error) {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return nil, err
@@ -248,12 +343,42 @@ func CreateUser(db *sql.DB, username, password, displayName, birthday string, is
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
-	return GetUserByID(db, id)
+	if len(groupIDs) > 0 {
+		if err := SetUserGroups(db, id, groupIDs); err != nil {
+			return nil, err
+		}
+	} else if gid, ok, err := soleGroupID(db); err == nil && ok {
+		if _, err := db.Exec("INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)", gid, id); err != nil {
+			return nil, err
+		}
+	}
+	u, err := GetUserByID(db, id)
+	if err != nil {
+		return nil, err
+	}
+	gids, err := GetUserGroupIDs(db, id)
+	if err == nil {
+		u.GroupIDs = gids
+	}
+	return u, nil
 }
 
 func DeleteUser(db *sql.DB, id int64) error {
-	_, err := db.Exec("DELETE FROM users WHERE id = ?", id)
-	return err
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM group_members WHERE user_id = ?", id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM list_visible_groups WHERE user_id = ?", id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM users WHERE id = ?", id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func UpdateUserPassword(db *sql.DB, id int64, password string) error {
@@ -623,11 +748,55 @@ func ReorderItems(db *sql.DB, userID int64, ids []int64) error {
 }
 
 func CreateSignupToken(db *sql.DB, id string, expiresAt time.Time) error {
-	_, err := db.Exec(
+	return CreateSignupTokenWithGroups(db, id, expiresAt, nil)
+}
+
+func CreateSignupTokenWithGroups(db *sql.DB, id string, expiresAt time.Time, groupIDs []int64) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(
 		"INSERT INTO signup_tokens (id, expires_at) VALUES (?, ?)",
 		id, expiresAt.UTC().Format(time.RFC3339),
+	); err != nil {
+		return err
+	}
+	if len(groupIDs) == 0 {
+		if gid, ok, err := soleGroupID(db); err == nil && ok {
+			groupIDs = []int64{gid}
+		}
+	}
+	for _, gid := range groupIDs {
+		if _, err := tx.Exec(
+			"INSERT OR IGNORE INTO signup_token_groups (token_id, group_id) SELECT ?, id FROM groups WHERE id = ?",
+			id, gid,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func GetSignupTokenGroupIDs(db *sql.DB, tokenID string) ([]int64, error) {
+	rows, err := db.Query(
+		"SELECT g.id FROM signup_token_groups stg JOIN groups g ON g.id = stg.group_id WHERE stg.token_id = ? ORDER BY g.id",
+		tokenID,
 	)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func GetSignupToken(db *sql.DB, id string) (*models.SignupToken, error) {
