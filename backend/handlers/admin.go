@@ -11,13 +11,33 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	appdb "github.com/nojusmorkunas/munus/db"
+	"github.com/nojusmorkunas/munus/models"
 )
+
+func AdminListUsers(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		users, err := appdb.GetAllUsersWithGroups(db)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+			return
+		}
+		if users == nil {
+			writeJSON(w, http.StatusOK, []models.User{})
+			return
+		}
+		writeJSON(w, http.StatusOK, users)
+	}
+}
 
 func AdminCreateSignupLink(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			GroupIDs []int64 `json:"groupIds"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
 		tokenID := uuid.NewString()
 		expiresAt := time.Now().Add(7 * 24 * time.Hour)
-		if err := appdb.CreateSignupToken(db, tokenID, expiresAt); err != nil {
+		if err := appdb.CreateSignupTokenWithGroups(db, tokenID, expiresAt, body.GroupIDs); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 			return
 		}
@@ -28,11 +48,12 @@ func AdminCreateSignupLink(db *sql.DB) http.HandlerFunc {
 func AdminCreateUser(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Username    string `json:"username"`
-			Password    string `json:"password"`
-			DisplayName string `json:"displayName"`
-			Birthday    string `json:"birthday"`
-			IsAdmin     bool   `json:"isAdmin"`
+			Username    string  `json:"username"`
+			Password    string  `json:"password"`
+			DisplayName string  `json:"displayName"`
+			Birthday    string  `json:"birthday"`
+			IsAdmin     bool    `json:"isAdmin"`
+			GroupIDs    []int64 `json:"groupIds"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
@@ -48,7 +69,7 @@ func AdminCreateUser(db *sql.DB) http.HandlerFunc {
 				return
 			}
 		}
-		user, err := appdb.CreateUser(db, body.Username, body.Password, body.DisplayName, body.Birthday, body.IsAdmin)
+		user, err := appdb.CreateUserWithGroups(db, body.Username, body.Password, body.DisplayName, body.Birthday, body.IsAdmin, body.GroupIDs)
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				writeJSON(w, http.StatusConflict, map[string]string{"error": "username already taken"})
