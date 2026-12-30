@@ -9,6 +9,7 @@ export function cn(...inputs: ClassValue[]) {
 export const CURRENCIES = [
   "EUR", "USD", "GBP", "PLN", "SEK", "NOK", "DKK",
   "CHF", "JPY", "CAD", "AUD", "HUF", "CZK", "RON",
+  "PHP",
 ]
 
 export function formatPrice(price: string, locale: string, currency: string): string {
